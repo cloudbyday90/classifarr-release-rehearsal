@@ -56,15 +56,19 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
     return get(`/token?${query}`, authenticated ? { Authorization: credential } : {});
   }
 
-  async function requireDenied(repository, action, authenticated) {
+  async function scopeOutcome(repository, action, authenticated) {
     const response = await tokenFor(repository, action, authenticated);
     if (response.status !== 403) {
       await response.body?.cancel();
-      throw new RehearsalCheckError('The expected GHCR scope denial was not observed.');
+      return response.status === 200 ? 'token_issued' : `http_${response.status}`;
     }
     const body = await jsonResponse(response);
-    requireCheck(Array.isArray(body?.errors) && body.errors.some(error => error?.code === 'DENIED'),
-      'The expected GHCR scope denial was not observed.');
+    return Array.isArray(body?.errors) && body.errors.some(error => error?.code === 'DENIED') ? 'denied' : 'http_403';
+  }
+
+  async function requireDenied(repository, action, authenticated) {
+    const outcome = await scopeOutcome(repository, action, authenticated);
+    requireCheck(outcome === 'denied', `The expected GHCR scope denial was not observed (${outcome}).`);
   }
 
   async function requireToken(action) {
@@ -79,7 +83,12 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
   }
 
   return {
-    requireProductionPushDenied: () => requireDenied(productionRepository, writerScope, true),
+    async requireProductionPushDenied() {
+      const push = await scopeOutcome(productionRepository, 'push', true);
+      const combined = await scopeOutcome(productionRepository, writerScope, true);
+      requireCheck(push === 'denied' && combined === 'denied',
+        `The expected GHCR scope denial was not observed (push ${push}, pull and push ${combined}).`);
+    },
     requireFixturePushDenied: () => requireDenied(rehearsalRepository, writerScope, true),
     requireAnonymousFixturePullDenied: () => requireDenied(rehearsalRepository, 'pull', false),
     async requireFixtureWriterScope() { await requireToken(writerScope); },
