@@ -1,6 +1,7 @@
 /* Classifarr - Copyright (C) 2024-2026 Classifarr Contributors - GPL-3.0 */
 
 import { createHash } from 'node:crypto';
+import { parseFixturePackage } from './fixture-package.mjs';
 
 export const rehearsalRepository = 'cloudbyday90/classifarr-release-rehearsal';
 export const rehearsalRepositoryId = '1481208656';
@@ -8,7 +9,6 @@ const registryOrigin = 'https://ghcr.io';
 const manifestTypes = ['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'];
 const maxResponseBytes = 1024 * 1024;
 const writerScope = 'pull,push';
-const uploadPath = `/v2/${rehearsalRepository}/blobs/uploads/`;
 
 export class RehearsalCheckError extends Error {}
 
@@ -52,7 +52,7 @@ async function denied(response) {
   return Array.isArray(body?.errors) && body.errors.some(error => ['DENIED', 'UNAUTHORIZED'].includes(error?.code));
 }
 
-function uploadCancellation(response) {
+function uploadCancellation(response, uploadPath) {
   const location = response.headers.get('location');
   const session = response.headers.get('docker-upload-uuid');
   if (!location || !exact(/^[a-f0-9-]{36}$/u, session)) return null;
@@ -61,8 +61,12 @@ function uploadCancellation(response) {
     && url.pathname === `${uploadPath}${session}` ? url : null;
 }
 
-/** Exact readback and an empty upload denial probe on the fixed test package. */
-export function createRegistryCheck({ actor, token, request = fetch }) {
+/** Exact readback and an empty upload denial probe on the reviewed test package. */
+export function createRegistryCheck({ fixturePackage, actor, token, request = fetch }) {
+  const identity = parseFixturePackage(fixturePackage);
+  requireCheck(identity, 'Invalid GHCR fixture package.');
+  const { repository } = identity;
+  const uploadPath = `/v2/${repository}/blobs/uploads/`;
   requireCheck(exact(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/u, actor) && exact(/^[a-zA-Z0-9_.-]{20,4096}$/u, token),
     'The rehearsal requires a job credential.');
   const credential = `Basic ${Buffer.from(`${actor}:${token}`).toString('base64')}`;
@@ -72,7 +76,7 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
   }
 
   function tokenFor(action, authenticated = true) {
-    const query = new URLSearchParams({ service: 'ghcr.io', scope: `repository:${rehearsalRepository}:${action}` });
+    const query = new URLSearchParams({ service: 'ghcr.io', scope: `repository:${repository}:${action}` });
     return exchange(`/token?${query}`, authenticated ? { Authorization: credential } : {});
   }
 
@@ -87,17 +91,23 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
   }
 
   function manifest(reference, registryToken) {
-    return exchange(`/v2/${rehearsalRepository}/manifests/${reference}`,
+    return exchange(`/v2/${repository}/manifests/${reference}`,
       { Authorization: `Bearer ${registryToken}`, Accept: manifestTypes.join(', ') });
   }
 
-  async function verifyManifest(reference, digest, registryToken) {
+  async function readManifestDigest(reference, registryToken) {
     const response = await manifest(reference, registryToken);
     const bytes = await responseBytes(response);
     const observed = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
     requireCheck(response.status === 200 && manifestTypes.includes(response.headers.get('content-type'))
-      && response.headers.get('docker-content-digest') === digest && observed === digest,
+      && response.headers.get('docker-content-digest') === observed,
     `The private fixture manifest did not match the expected digest (HTTP ${response.status}).`);
+    return observed;
+  }
+
+  async function verifyManifest(reference, digest, registryToken) {
+    requireCheck(await readManifestDigest(reference, registryToken) === digest,
+      'The private fixture manifest did not match the expected digest.');
   }
 
   async function requireReaderUploadDenied(digest) {
@@ -110,7 +120,7 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
     if (await denied(response)) return 'upload_denied';
     await response.body?.cancel();
     requireCheck(response.status === 202, `Reader upload denial was not verified (HTTP ${response.status}).`);
-    const location = uploadCancellation(response);
+    const location = uploadCancellation(response, uploadPath);
     requireCheck(location, 'Reader opened an empty upload session. The cancellation location was not accepted.');
     const cancellation = await exchange(location, headers, 'DELETE');
     await cancellation.body?.cancel();
@@ -128,6 +138,14 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
 
   return {
     async requireFixtureWriterScope() { await readToken(await tokenFor(writerScope)); },
+    async verifyBootstrapBaseline(tag) {
+      requireCheck(exact(/^bootstrap-[1-9][0-9]{0,19}$/u, tag), 'Invalid fixture bootstrap tag.');
+      const registryToken = await readToken(await tokenFor('pull'));
+      const digest = await readManifestDigest(tag, registryToken);
+      await verifyManifest(digest, digest, registryToken);
+      await requireAnonymousPullDenied(digest);
+      return digest;
+    },
     async verifyPrivateBaseline(digest) {
       requireCheck(isDigest(digest), 'Invalid private fixture baseline.');
       await verifyManifest(digest, digest, await readToken(await tokenFor('pull')));
