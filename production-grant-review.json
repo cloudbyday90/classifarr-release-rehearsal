@@ -1,0 +1,15 @@
+{
+  "schema": "classifarr.ghcr-rehearsal-grant.v1",
+  "source": "https://github.com/users/cloudbyday90/packages/container/classifarr/settings",
+  "package": "ghcr.io/cloudbyday90/classifarr",
+  "sourceRepositoryId": "1118329568",
+  "rehearsalRepositoryId": "1481208656",
+  "reviewedBy": "56266760",
+  "visibility": "public",
+  "inheritsFromSource": true,
+  "actionsAccess": [
+    { "repositoryId": "1118329568", "role": "admin" }
+  ],
+  "observedAt": "2026-12-02T20:48:10.000Z",
+  "workflowSha256": "eecf984aa87b2a156aa713d69a261c31a36db8a8b55218804e6c97d2b6874fd4"
+}
