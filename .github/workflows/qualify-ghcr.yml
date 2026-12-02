@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: '24.22.3'
           package-manager-cache: false
-      - name: Publish one synthetic fixture
+      - name: Verify private baseline and publish one synthetic fixture
         id: fixture
         env:
           REHEARSAL_TOKEN: ${{ github.token }}

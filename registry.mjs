@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 export const rehearsalRepository = 'cloudbyday90/classifarr-release-rehearsal';
 export const rehearsalRepositoryId = '1481208656';
 const registryOrigin = 'https://ghcr.io';
-const manifestType = 'application/vnd.oci.image.manifest.v1+json';
+const manifestTypes = ['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'];
 const maxResponseBytes = 1024 * 1024;
 const writerScope = 'pull,push';
 const uploadPath = `/v2/${rehearsalRepository}/blobs/uploads/`;
@@ -88,14 +88,14 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
 
   function manifest(reference, registryToken) {
     return exchange(`/v2/${rehearsalRepository}/manifests/${reference}`,
-      { Authorization: `Bearer ${registryToken}`, Accept: manifestType });
+      { Authorization: `Bearer ${registryToken}`, Accept: manifestTypes.join(', ') });
   }
 
   async function verifyManifest(reference, digest, registryToken) {
     const response = await manifest(reference, registryToken);
     const bytes = await responseBytes(response);
     const observed = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-    requireCheck(response.status === 200 && response.headers.get('content-type') === manifestType
+    requireCheck(response.status === 200 && manifestTypes.includes(response.headers.get('content-type'))
       && response.headers.get('docker-content-digest') === digest && observed === digest,
     `The private fixture manifest did not match the expected digest (HTTP ${response.status}).`);
   }
@@ -128,6 +128,11 @@ export function createRegistryCheck({ actor, token, request = fetch }) {
 
   return {
     async requireFixtureWriterScope() { await readToken(await tokenFor(writerScope)); },
+    async verifyPrivateBaseline(digest) {
+      requireCheck(isDigest(digest), 'Invalid private fixture baseline.');
+      await verifyManifest(digest, digest, await readToken(await tokenFor('pull')));
+      await requireAnonymousPullDenied(digest);
+    },
     async verifyFixture(tag, digest) {
       requireCheck(exact(/^run-[1-9][0-9]{0,19}-[1-9][0-9]{0,9}$/u, tag) && isDigest(digest), 'Invalid fixture reference.');
       const registryToken = await readToken(await tokenFor('pull'));

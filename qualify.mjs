@@ -15,8 +15,10 @@ async function run() {
   if (mode === 'grant-review') {
     const record = JSON.parse(readFileSync(new URL('./production-grant-review.json', import.meta.url), 'utf8'));
     const workflow = readFileSync(new URL('./.github/workflows/qualify-ghcr.yml', import.meta.url));
-    const observedAt = verifyProductionGrant(record, workflow);
-    console.log(JSON.stringify({ result: 'production_grant_review_verified', tag, observedAt }));
+    const { observedAt, fixtureDigest } = verifyProductionGrant(record, workflow);
+    const check = createRegistryCheck({ actor: env.GITHUB_ACTOR, token: env.REHEARSAL_TOKEN });
+    await check.verifyPrivateBaseline(fixtureDigest);
+    console.log(JSON.stringify({ result: 'production_grant_and_private_fixture_verified', tag, observedAt, fixtureDigest }));
     return;
   }
   if (mode === 'record-push') {
